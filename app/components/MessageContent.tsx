@@ -62,7 +62,16 @@ export default React.memo(function MessageContent({ content, isUser = false }: M
           ),
           code: ({ node, inline, className, children, ...props }: any) => {
             const match = /language-(\w+)/.exec(className || '');
-            const codeString = String(children).replace(/\n$/, '');
+            
+            // Fix: Correctly extract text from shaded/highlighted children to avoid [object Object]
+            const extractText = (child: any): string => {
+              if (typeof child === 'string') return child;
+              if (Array.isArray(child)) return child.map(extractText).join('');
+              if (child?.props?.children) return extractText(child.props.children);
+              return String(child || '');
+            };
+
+            const codeString = extractText(children).replace(/\n$/, '');
             
             if (!inline && match) {
               return (

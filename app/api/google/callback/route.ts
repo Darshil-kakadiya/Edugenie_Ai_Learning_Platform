@@ -63,7 +63,7 @@ export async function GET(req: Request) {
     const expiryDate = tokens.expiry_date ? new Date(tokens.expiry_date).toISOString() : null;
 
     const { error } = await supabaseService
-      .from("google_auth")
+      .from("google_calendar_tokens")
       .upsert({
         user_id: userId,
         access_token: tokens.access_token || null,

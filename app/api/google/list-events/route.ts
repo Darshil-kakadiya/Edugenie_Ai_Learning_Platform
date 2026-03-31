@@ -44,7 +44,7 @@ export async function POST(req: Request) {
 
     const supabaseService = createClient(supabaseUrl, serviceRoleKey);
     const { data: tokenRow, error: tokenError } = await supabaseService
-      .from("google_auth")
+      .from("google_calendar_tokens")
       .select("refresh_token")
       .eq("user_id", userId)
       .single();

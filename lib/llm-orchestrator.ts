@@ -11,47 +11,103 @@ export type ModelConfig = {
     provider: ModelProvider;
 };
 
+const PROFESSIONAL_ERROR = `🚫 All AI models are currently unavailable.
+
+This usually happens when:
+• Daily quota is exceeded
+• Rate limits are reached
+
+⏳ Please try again later (some models reset within minutes, others in 24 hours).`;
+
+/**
+ * Global tracker to manage rate limits across all requests.
+ */
+class RateLimitTracker {
+    private static blacklist = new Map<string, number>();
+    private static readonly DEFAULT_DURATION = 24 * 60 * 60 * 1000; // 24 hours
+
+    static isBlacklisted(provider: string, model: string): boolean {
+        const key = `${provider}:${model}`;
+        const expiry = this.blacklist.get(key);
+        if (!expiry) return false;
+        if (Date.now() > expiry) {
+            this.blacklist.delete(key);
+            return false;
+        }
+        return true;
+    }
+
+    static markRateLimited(provider: string, model: string, error: any) {
+        let duration = 5 * 60 * 1000; // default 5 min
+
+        if (error.message?.toLowerCase().includes('daily') ||
+            error.message?.toLowerCase().includes('quota')) {
+            duration = 24 * 60 * 60 * 1000; // 24h
+        }
+
+        const key = `${provider}:${model}`;
+        console.warn(`[RateLimitTracker] Blacklisting ${key} for ${duration / 60000} minutes.`);
+        this.blacklist.set(key, Date.now() + duration);
+    }
+
+    static clearProvider(provider: string, model?: string) {
+        if (model) {
+            this.blacklist.delete(`${provider}:${model}`);
+        } else {
+            for (const key of this.blacklist.keys()) {
+                if (key.startsWith(`${provider}:`)) {
+                    this.blacklist.delete(key);
+                }
+            }
+        }
+    }
+
+    static getResetInfo(modelSequence: typeof DEFAULT_MODELS) {
+        const now = Date.now();
+        const limits = modelSequence.map(m => {
+            const expiry = this.blacklist.get(`${m.provider}:${m.model}`);
+            return {
+                model: m.model,
+                isLimited: expiry ? expiry > now : false,
+                resetsIn: expiry ? Math.max(0, expiry - now) : 0
+            };
+        });
+        return limits;
+    }
+}
+
 export const DEFAULT_MODELS: ModelConfig[] = [
-    { model: 'openai/gpt-oss-120b', description: 'Groq Flagship 120B', maxTokens: 128000, provider: 'groq' },
-    { model: 'gemini-3.1-pro', description: 'Elite Google 3.1 Pro', maxTokens: 2000000, provider: 'google' },
-    { model: 'llama-3.3-70b-versatile', description: 'Reliable 70B Model', maxTokens: 128000, provider: 'groq' },
-    { model: 'gemini-2.5-pro', description: 'Stable Google 2.5 Pro', maxTokens: 2000000, provider: 'google' },
-    { model: 'llama-3.1-70b', description: 'Groq 70B Model', maxTokens: 128000, provider: 'groq' },
-    { model: 'mixtral-8x22b', description: 'Groq MoE 22B', maxTokens: 65536, provider: 'groq' },
-    { model: 'qwen/qwen3-32b', description: 'Fast Qwen 3', maxTokens: 32768, provider: 'groq' },
-    { model: 'llama-3.1-8b-instant', description: 'Fast 8B Fallback', maxTokens: 128000, provider: 'groq' },
-    { model: 'gemini-3-flash', description: 'Elite Google 3 Flash', maxTokens: 1000000, provider: 'google' },
-    { model: 'gemini-2.5-flash', description: 'Smart Google Flash', maxTokens: 1000000, provider: 'google' },
-    { model: 'mixtral-8x7b', description: 'Groq Mixtral 8x7B', maxTokens: 32768, provider: 'groq' },
-    { model: 'tinyllama', description: 'Offline Local Model', maxTokens: 2048, provider: 'local' }
+    { model: 'llama-3.3-70b-versatile', description: 'Groq Flagship', maxTokens: 128000, provider: 'groq' },
+    { model: 'gemini-1.5-pro', description: 'Google Pro', maxTokens: 2000000, provider: 'google' },
+    { model: 'gemini-2.5-pro', description: 'Google 2.5 Pro', maxTokens: 2000000, provider: 'google' },
+    { model: 'llama-3.1-70b-versatile', description: 'Groq Stable', maxTokens: 128000, provider: 'groq' },
+    { model: 'mixtral-8x7b-32768', description: 'Groq MoE', maxTokens: 32768, provider: 'groq' },
+    { model: 'llama-3.1-8b-instant', description: 'Fast fallback', maxTokens: 128000, provider: 'groq' },
+    { model: 'tinyllama', description: 'Offline', maxTokens: 2048, provider: 'local' }
 ];
 
 export const VISION_MODELS: ModelConfig[] = [
-    { model: 'gemini-3-flash', description: 'Elite Google 3 Vision', maxTokens: 1000000, provider: 'google' },
-    { model: 'gemini-2.5-flash-image', description: 'Google Flash Image', maxTokens: 1000000, provider: 'google' },
-    { model: 'llama-3.2-90b-vision-preview', description: 'Groq 90B Vision', maxTokens: 128000, provider: 'groq' },
-    { model: 'gemini-2.5-flash', description: 'Smart Google Vision', maxTokens: 1000000, provider: 'google' },
-    { model: 'llama-3.2-11b-vision-preview', description: 'Groq 11B Vision', maxTokens: 128000, provider: 'groq' },
-    { model: 'tinyllama', description: 'Offline Local Model', maxTokens: 2048, provider: 'local' }
+    { model: 'gemini-1.5-flash', description: 'Best Vision', maxTokens: 1000000, provider: 'google' },
+    { model: 'gemini-2.5-flash', description: 'Google 2.5 Vision', maxTokens: 1000000, provider: 'google' },
+    { model: 'llama-3.2-90b-vision-preview', description: 'Groq Vision', maxTokens: 128000, provider: 'groq' },
+    { model: 'llama-3.2-11b-vision-preview', description: 'Groq Lite Vision', maxTokens: 128000, provider: 'groq' },
+    { model: 'tinyllama', description: 'Offline', maxTokens: 2048, provider: 'local' }
 ];
 
 export const FAST_MODELS: ModelConfig[] = [
-    { model: 'llama-3.1-8b-instant', description: 'Ultra-Fast 8B', maxTokens: 128000, provider: 'groq' },
-    { model: 'gemini-3.1-flash-lite', description: 'Google Flash 3.1 Lite', maxTokens: 1000000, provider: 'google' },
-    { model: 'gemini-2.5-flash-lite', description: 'Google Flash 2.5 Lite', maxTokens: 1000000, provider: 'google' },
-    { model: 'openai/gpt-oss-safeguard-20b', description: 'Groq Safeguard 20B', maxTokens: 20480, provider: 'groq' },
-    { model: 'qwen/qwen3-32b', description: 'Fast Qwen 3', maxTokens: 32768, provider: 'groq' },
-    { model: 'gemini-2.5-flash', description: 'Smart Google Flash', maxTokens: 1000000, provider: 'google' },
-    { model: 'tinyllama', description: 'Offline Local Model', maxTokens: 2048, provider: 'local' }
+    { model: 'llama-3.1-8b-instant', description: 'Fastest', maxTokens: 128000, provider: 'groq' },
+    { model: 'gemini-1.5-flash', description: 'Google Fast', maxTokens: 1000000, provider: 'google' },
+    { model: 'gemini-2.5-flash', description: 'Google 2.5 Flash', maxTokens: 1000000, provider: 'google' },
+    { model: 'gemma2-9b-it', description: 'Light Groq', maxTokens: 8192, provider: 'groq' },
+    { model: 'tinyllama', description: 'Offline', maxTokens: 2048, provider: 'local' }
 ];
 
 export const REASONING_MODELS: ModelConfig[] = [
-    { model: 'openai/gpt-oss-120b', description: 'Elite reasoning 120B', maxTokens: 128000, provider: 'groq' },
-    { model: 'gemini-3.1-pro', description: 'Google 3.1 Pro reasoning', maxTokens: 2000000, provider: 'google' },
-    { model: 'gemini-2.5-pro', description: 'Google 2.5 Pro reasoning', maxTokens: 2000000, provider: 'google' },
-    { model: 'llama-3.3-70b-versatile', description: 'Groq 70B reasoning', maxTokens: 128000, provider: 'groq' },
-    { model: 'moonshotai/kimi-k2-instruct-0905', description: 'Kimi Reasoning', maxTokens: 128000, provider: 'groq' },
-    { model: 'tinyllama', description: 'Offline Local Model', maxTokens: 2048, provider: 'local' }
+    { model: 'llama-3.3-70b-versatile', description: 'Best reasoning', maxTokens: 128000, provider: 'groq' },
+    { model: 'gemini-1.5-pro', description: 'Deep reasoning', maxTokens: 2000000, provider: 'google' },
+    { model: 'gemini-2.5-pro', description: 'Google 2.5 Reasoning', maxTokens: 2000000, provider: 'google' },
+    { model: 'mixtral-8x7b-32768', description: 'MoE reasoning', maxTokens: 32768, provider: 'groq' },
+    { model: 'tinyllama', description: 'Offline', maxTokens: 2048, provider: 'local' }
 ];
 
 export class LLMOrchestrator {
@@ -63,12 +119,15 @@ export class LLMOrchestrator {
         const googleKey = process.env.GENERATIVE_API_KEY || process.env.GOOGLE_SEARCH_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY || '';
 
         this.groq = new Groq({ apiKey: groqKey || 'missing_key' });
-        this.googleAI = new GoogleGenerativeAI(googleKey);
+        
+        if (!googleKey) {
+            console.warn("⚠️ Google API key missing. Google models disabled.");
+            this.googleAI = undefined as any;
+        } else {
+            this.googleAI = new GoogleGenerativeAI(googleKey);
+        }
     }
 
-    /**
-     * Executes a chat completion with automatic fallback across providers and auto-continuation.
-     */
     async chatCompletionWithFallback(params: any, modelSequence = DEFAULT_MODELS) {
         let currentMessages = [...(params.messages || [])];
         let accumulatedContent = "";
@@ -76,10 +135,26 @@ export class LLMOrchestrator {
         const maxContinuations = 3;
         const errors: string[] = [];
 
+        const sortedSequence = [...modelSequence].sort((a, b) => {
+            const priority: Record<string, number> = { groq: 1, google: 2, local: 3 };
+            return priority[a.provider] - priority[b.provider];
+        });
+
         while (continuations <= maxContinuations) {
             let successThisRound = false;
 
-            for (const config of modelSequence) {
+            const allAvailableBlacklisted = sortedSequence.every(m => RateLimitTracker.isBlacklisted(m.provider, m.model));
+            
+            if (allAvailableBlacklisted) {
+                console.warn("[LLMOrchestrator] All models in sequence are currently blacklisted.");
+                throw new Error(PROFESSIONAL_ERROR);
+            }
+
+            for (const config of sortedSequence) {
+                if (RateLimitTracker.isBlacklisted(config.provider, config.model)) {
+                    continue;
+                }
+
                 try {
                     console.log(`[LLMOrchestrator] Attempting with ${config.provider}: ${config.model} (Continuation: ${continuations})`);
 
@@ -106,6 +181,24 @@ export class LLMOrchestrator {
                     const errorMsg = `${config.provider}(${config.model}): ${error.message}`;
                     errors.push(errorMsg);
                     console.error(`[LLMOrchestrator] ${config.model} failed. Trying next...`, error.message);
+                    
+                    // Mark global rate limit for 429/404 errors or specific quota messages
+                    const isQuotaError = 
+                        error.message?.toLowerCase().includes('quota') ||
+                        error.message?.toLowerCase().includes('rate limit') ||
+                        error.message?.includes('429');
+                        
+                    const isModelError = 
+                        error.message?.includes('not found') ||
+                        error.message?.includes('404');
+
+                    if (isQuotaError || isModelError || error.status === 429) {
+                        console.warn(`[LLMOrchestrator] Quota or specific error detected for ${config.model}. Marking blacklist.`);
+                        RateLimitTracker.markRateLimited(config.provider, config.model, error);
+                    }
+                    
+                    // Small delay between fallback attempts to avoid burst errors
+                    await new Promise(res => setTimeout(res, 500));
                     continue;
                 }
             }
@@ -113,7 +206,7 @@ export class LLMOrchestrator {
             if (!successThisRound) break;
         }
 
-        throw new Error(`[LLMOrchestrator] All models failed.\nDetails:\n- ${errors.join('\n- ')}`);
+        throw new Error(PROFESSIONAL_ERROR);
     }
 
     /**
@@ -121,6 +214,9 @@ export class LLMOrchestrator {
      */
     private async executeModelCall(config: ModelConfig, params: any): Promise<{ content: string; finish_reason: string }> {
         if (config.provider === 'google') {
+            if (!this.googleAI) {
+                throw new Error("Google API not configured (Check your API keys)");
+            }
             const model = this.googleAI.getGenerativeModel({ model: config.model });
             const prompt = params.messages.map((m: any) => `${m.role}: ${m.content}`).join('\n');
             const result = await model.generateContent(prompt);
@@ -137,6 +233,7 @@ export class LLMOrchestrator {
             const response = await this.groq.chat.completions.create({
                 ...params,
                 model: config.model,
+                tool_choice: "auto", // Fixes "Tool call but tool choice none" bug
             });
 
             return {
@@ -169,26 +266,48 @@ export class LLMOrchestrator {
             const maxContinuations = 3;
             let fullAccumulatedText = "";
 
+            const sortedSequence = [...modelSequence].sort((a, b) => {
+                const priority: Record<string, number> = { groq: 1, google: 2, local: 3 };
+                return priority[a.provider] - priority[b.provider];
+            });
+
             while (continuations <= maxContinuations) {
                 const errors: string[] = [];
                 let successThisRound = false;
                 let lastFinishReason = "stop";
                 let roundText = "";
 
-                for (const config of modelSequence) {
+                // Check if all models are blacklisted
+                const allAvailableBlacklisted = sortedSequence.every(m => RateLimitTracker.isBlacklisted(m.provider, m.model));
+                if (allAvailableBlacklisted) {
+                    throw new Error(PROFESSIONAL_ERROR);
+                }
+
+                for (const config of sortedSequence) {
+                    if (RateLimitTracker.isBlacklisted(config.provider, config.model)) {
+                        continue;
+                    }
+
                     try {
                         currentModelUsed = config.model;
                         currentProviderUsed = config.provider;
 
+                        console.log(`[LLMOrchestrator] Streaming attempt with ${config.provider}: ${config.model}`);
+
                         if (config.provider === 'google') {
+                            if (!orchestrator.googleAI) {
+                                throw new Error("Google API not configured (Check your API keys)");
+                            }
                             const model = orchestrator.googleAI.getGenerativeModel({ model: config.model });
                             const prompt = currentMessages.map((m: any) => `${m.role}: ${m.content}`).join('\n');
                             const result = await model.generateContentStream(prompt);
                             
                             for await (const chunk of result.stream) {
                                 const text = chunk.text();
-                                roundText += text;
-                                yield { choices: [{ delta: { content: text } }] };
+                                if (text) {
+                                    roundText += text;
+                                    yield { choices: [{ delta: { content: text } }] };
+                                }
                             }
 
                             const finalResponse = await result.response;
@@ -202,6 +321,7 @@ export class LLMOrchestrator {
                                 messages: currentMessages,
                                 model: config.model,
                                 stream: true,
+                                tool_choice: "auto", // Ensure tool choice for streaming as well
                             });
 
                             for await (const chunk of (response as any)) {
@@ -227,12 +347,29 @@ export class LLMOrchestrator {
                     } catch (error: any) {
                         errors.push(`${config.model}: ${error.message}`);
                         console.error(`[LLMOrchestrator] Stream error with ${config.model}:`, error.message);
+                        
+                        const isQuotaError = 
+                            error.message?.toLowerCase().includes('quota') ||
+                            error.message?.toLowerCase().includes('rate limit') ||
+                            error.message?.includes('429');
+                            
+                        const isModelError = 
+                            error.message?.includes('not found') ||
+                            error.message?.includes('404');
+
+                        if (isQuotaError || isModelError || error.status === 429) {
+                            console.warn(`[LLMOrchestrator] Stream: Quota or specific error detected for ${config.model}. Marking blacklist.`);
+                            RateLimitTracker.markRateLimited(config.provider, config.model, error);
+                        }
+                        
+                        // Small delay between fallback attempts
+                        await new Promise(res => setTimeout(res, 500));
                         continue;
                     }
                 }
 
                 if (!successThisRound) {
-                    throw new Error(`[LLMOrchestrator] All stream attempts failed.\nDetails:\n- ${errors.join('\n- ')}`);
+                    throw new Error(PROFESSIONAL_ERROR);
                 }
 
                 fullAccumulatedText += roundText;

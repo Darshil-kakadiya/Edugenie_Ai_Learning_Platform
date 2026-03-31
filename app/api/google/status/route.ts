@@ -26,7 +26,7 @@ export async function POST(req: Request) {
     });
 
     const { data, error } = await supabaseAuth
-      .from("google_auth")
+      .from("google_calendar_tokens")
       .select("user_id")
       .eq("user_id", userId)
       .maybeSingle();
