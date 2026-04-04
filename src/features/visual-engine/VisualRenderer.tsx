@@ -22,6 +22,9 @@ import { X, ZoomIn, ZoomOut, Maximize2, Minimize2, Download, Layers, BarChart, L
 import { ResponsiveContainer, BarChart as ReBarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, PieChart, Pie, Cell, LineChart, Line, AreaChart, Area } from 'recharts';
 import dagre from 'dagre';
 import { createPortal } from 'react-dom';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { extractJSON as sharedExtractJSON, extractMermaid, stripMarkdown as sharedStripMarkdown } from '@/lib/ai-utils';
 
 // --- GRAPH RENDERER ---
 // --- GRAPH RENDERER ---
@@ -100,68 +103,130 @@ export const GraphRenderer = ({ data }: { data: any }) => {
     }
 
     // 1. Process data to ensure numeric values and normalize keys
-    const processedData = useMemo(() => {
-        if (!chartData || !Array.isArray(chartData)) return [];
+    const { processedData, dataKeys } = useMemo(() => {
+        if (!chartData || !Array.isArray(chartData) || chartData.length === 0) {
+            return { processedData: [], dataKeys: [] };
+        }
 
-        return chartData.map((item: any) => {
-            const newItem: any = {};
-            
-            // Identify the primary label key (name, label, category, subject, etc.)
-            let labelKey = '';
-            
+        // --- PHASE 1: IDENTIFY THE LABEL KEY ---
+        // Look through all items to find the best candidate for the label (name/category)
+        let labelKey = '';
+        const allKeys = new Set<string>();
+        const keyTypes: Record<string, { strings: number, numbers: number, dates: number }> = {};
+
+        chartData.forEach(item => {
             Object.keys(item).forEach(key => {
-                const lowerKey = key.toLowerCase();
+                allKeys.add(key);
                 const val = item[key];
+                if (!keyTypes[key]) keyTypes[key] = { strings: 0, numbers: 0, dates: 0 };
+                
+                if (typeof val === 'number') keyTypes[key].numbers++;
+                else if (typeof val === 'string') {
+                    // Check if it's a date-like string
+                    if (val.match(/^\d{4}/)) keyTypes[key].dates++;
+                    else keyTypes[key].strings++;
+                }
+            });
+        });
 
-                if (!labelKey && typeof val === 'string' && !['id', 'year', 'date'].includes(lowerKey)) {
+        // Heuristic: The best label key is usually named 'name', 'label', 'category', 'subject'
+        // or it's the one with the most string values that isn't ID/Year.
+        const priorityKeys = ['name', 'label', 'category', 'subject', 'item', 'os', 'market'];
+        for (const pk of priorityKeys) {
+            const found = Array.from(allKeys).find(k => k.toLowerCase() === pk);
+            if (found) {
+                labelKey = found;
+                break;
+            }
+        }
+
+        if (!labelKey) {
+            // Find the key with most strings that isn't year/date/id
+            let maxStrings = -1;
+            Array.from(allKeys).forEach(key => {
+                const lk = key.toLowerCase();
+                if (['id', 'year', 'date', 'month'].includes(lk)) return;
+                if (keyTypes[key].strings > maxStrings) {
+                    maxStrings = keyTypes[key].strings;
                     labelKey = key;
                 }
+            });
+        }
 
-                if (lowerKey === 'name' || lowerKey === 'label' || lowerKey === 'category') {
-                    newItem['name'] = val;
-                } else if (key !== 'id') {
-                    // Try to parse number for non-label keys
-                    if (typeof val === 'number') {
-                        newItem[key] = val;
-                    } else if (typeof val === 'string') {
-                        // Strip non-numeric except dot and minus
-                        const parsed = parseFloat(val.replace(/[^\d.-]/g, ''));
-                        if (!isNaN(parsed)) newItem[key] = parsed;
-                        else newItem[key] = 0;
+        // --- PHASE 2: NORMALIZE DATA ---
+        const discoveredNumericKeys = new Set<string>();
+
+        const processed = chartData.map((item: any) => {
+            const newItem: any = { name: 'Item' };
+            
+            // First, set the name
+            if (labelKey && item[labelKey] !== undefined) {
+                newItem['name'] = String(item[labelKey]);
+            } else {
+                // If specific labelKey fails, try to find ANY unique string in this item
+                const fallbackKey = Object.keys(item).find(k => 
+                    typeof item[k] === 'string' && !['id', 'year', 'date'].includes(k.toLowerCase())
+                );
+                if (fallbackKey) newItem['name'] = String(item[fallbackKey]);
+            }
+
+            // Then, process all other fields as metrics
+            Object.keys(item).forEach(key => {
+                // Skip the key being used as the label
+                if (key === labelKey) return;
+                if (key.toLowerCase() === 'name' || key.toLowerCase() === 'id') return;
+
+                const val = item[key];
+                let numericVal = 0;
+
+                if (typeof val === 'number') {
+                    numericVal = val;
+                } else if (typeof val === 'string') {
+                    // Strip non-numeric except dot and minus. Handle percentages.
+                    let clean = val.replace(/[^\d.-]/g, '');
+                    // Special case: if multiple dots, it might be a version string like "Android 13.1"
+                    // If the original string contains the name of the category, it shouldn't be a value.
+                    // But if it's "37%", we want it.
+                    if (clean.includes('.') && clean.split('.').length > 2) {
+                        numericVal = 0; // Likely a version number, ignore as data point
                     } else {
-                        newItem[key] = 0;
+                        const parsed = parseFloat(clean);
+                        if (!isNaN(parsed)) {
+                            numericVal = parsed;
+                            // If it's a version string (e.g. "13") and matches label, ignore?
+                            // Actually, let's keep it but prioritize specialized keys.
+                        }
                     }
+                }
+
+                if (numericVal !== 0 || typeof val === 'number') {
+                    newItem[key] = numericVal;
+                    discoveredNumericKeys.add(key);
                 }
             });
 
-            // If we found a string label but 'name' isn't set, use it
-            if (labelKey && !newItem['name']) {
-                newItem['name'] = item[labelKey];
-            }
-            
-            // Special case: if Year is the only label-like thing, use it
-            if (!newItem['name'] && item['Year']) newItem['name'] = item['Year'];
-
-            // Fallback for missing name
-            if (!newItem['name']) newItem['name'] = 'Item';
-
             return newItem;
         });
+
+        // Final Filter: if a key is exactly the same as the name in MOST items, it's probably a label-key-as-value
+        // resulting from the AI's JSON structure. We should filter those out from dataKeys.
+        const finalizedDataKeys = Array.from(discoveredNumericKeys).filter(k => {
+            // If the key name is the same as the value in 'name' in any row, it's an AI category key
+            const isCategoryKey = processed.some(d => d.name === k);
+            return !isCategoryKey;
+        });
+
+        return { processedData: processed, dataKeys: finalizedDataKeys };
     }, [chartData]);
     
-    // 2. Identify numeric data keys and their ranges for scale detection
-    const firstItem = processedData[0] || {};
-    const dataKeys = Object.keys(firstItem).filter(k => 
-        k !== 'name' && k !== 'id' && typeof firstItem[k] === 'number' && k.toLowerCase() !== 'year'
-    );
-
+    // 2. ranges for scale detection
     const keyStats = useMemo(() => {
         const stats: Record<string, { min: number, max: number }> = {};
         dataKeys.forEach(key => {
-            const vals = processedData.map(d => d[key]);
+            const vals = processedData.map(d => d[key] || 0);
             stats[key] = {
-                min: Math.min(...vals),
-                max: Math.max(...vals)
+                min: Math.min(...vals, 0),
+                max: Math.max(...vals, 1)
             };
         });
         return stats;
@@ -562,9 +627,6 @@ export const GraphRenderer = ({ data }: { data: any }) => {
         </div>
     );
 };
-// --- HELPER TO CONVERT AI MARKDOWN BLOCKS TO HTML FOR TIPTAP ---
-import { extractJSON as sharedExtractJSON, stripMarkdown as sharedStripMarkdown } from '@/lib/ai-utils';
-
 export const stripMarkdown = sharedStripMarkdown;
 
 /**
@@ -578,7 +640,7 @@ export const FormattedContent = ({ content, theme }: { content: string, theme?: 
     const parts = content.split(/(<mermaid-node>[\s\S]*?<\/mermaid-node>|<graph-node>[\s\S]*?<\/graph-node>|<flowchart-node>[\s\S]*?<\/flowchart-node>)/gi);
 
     return (
-        <div className="space-y-6">
+        <div className="space-y-4">
             {parts.map((part, i) => {
                 if (part.startsWith('<mermaid-node>')) {
                     const chartCode = part.replace('<mermaid-node>', '').replace('</mermaid-node>', '').trim();
@@ -603,13 +665,20 @@ export const FormattedContent = ({ content, theme }: { content: string, theme?: 
                     }
                 }
                 
-                // Regular markdown/HTML text
+                // Regular markdown text with cleanup
+                const cleanedPart = part
+                    .replace(/\n{3,}/g, '\n\n') // Collapse excessive newlines
+                    .replace(/^[ \t]+|[ \t]+$/gm, '') // Trim trailing spaces on lines
+                    .trim();
+
+                if (!cleanedPart) return null;
+
                 return (
-                    <div 
-                        key={i} 
-                        className={`prose prose-sm max-w-none ${theme === 'dark' ? 'prose-invert prose-p:text-slate-300' : 'prose-p:text-slate-600'} prose-pre:bg-slate-900 prose-pre:text-slate-100 prose-headings:font-black`}
-                        dangerouslySetInnerHTML={{ __html: part }} 
-                    />
+                    <div key={i} className={`prose prose-sm max-w-none ${theme === 'dark' ? 'prose-invert text-white/90' : 'text-slate-700'} prose-p:leading-relaxed prose-headings:mb-2 prose-headings:mt-4 first:prose-headings:mt-0`}>
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                            {cleanedPart}
+                        </ReactMarkdown>
+                    </div>
                 );
             })}
         </div>
@@ -618,89 +687,6 @@ export const FormattedContent = ({ content, theme }: { content: string, theme?: 
 
 // --- HELPER TO EXTRACT JSON FROM TEXT (Handles AI conversational fluff with balanced matching) ---
 export const extractJSON = sharedExtractJSON;
-
-// --- HELPER TO EXTRACT MERMAID CODE FROM TEXT ---
-export const extractMermaid = (text: string) => {
-    // 1. Check if the AI strictly wrapped it inside mermaid markdown first
-    const mdMatch = text.match(/```mermaid\s*([\s\S]*?)```/i);
-    let clean = text;
-    if (mdMatch) {
-        clean = mdMatch[1].trim();
-    } else {
-        clean = text.trim();
-    }
-    // Fix common AI hallucinations in Mermaid syntax
-    let sanitized = clean
-        .replace(/<mermaid-node>/g, '').replace(/<\/mermaid-node>/g, '') // strip any processed tags
-        .replace(/-->\|([^|]+)\|>/g, '-->|$1|') // fixes -->|Text|>
-        .replace(/-\.->\|([^|]+)\|>/g, '-.->|$1|') // fixes -.->|Text|>
-        .replace(/==>\|([^|]+)\|>/g, '==>|$1|') // fixes ==>|Text|>
-        // FIX: Prepend "graph TD" if only LR/TD/etc. is specified
-        .replace(/^\s*(TD|LR|TB|BT|RL)\s+/i, 'graph $1\n')
-        // FIX: FORCE a newline after the chart type declaration
-        // Handles mashed headers like "graph LRtitle", "graph TDNodeA", or "graph TD[NodeA]"
-        .replace(/^(graph\s+(?:TD|LR|TB|BT|RL)|flowchart\s+(?:TD|LR|TB|BT|RL)|sequenceDiagram|classDiagram|stateDiagram-v2|stateDiagram|erDiagram|pie|gantt|journey|gitGraph)\s*([A-Za-z0-9\[\{\(])/gim, '$1\n$2')
-        // FIX: Specifically handle the "title" keyword mashed with graph declaration
-        .replace(/^(graph\s+(?:TD|LR|TB|BT|RL)|flowchart\s+(?:TD|LR|TB|BT|RL))title/gim, '$1\ntitle')
-        // FIX: FORCE a newline between chained node definitions
-        // Targets: ]Node [, ]Node(, ]Node{, etc.
-        .replace(/([\]\)\}])\s*([A-Za-z0-9_][^\]\)\}]*?)\s*([\[\(\{])/g, (match, close, id, open) => {
-            // Protect arrows and common relationship syntax
-            if (id.includes('-->') || id.includes('---') || id.includes('==>') || id.includes('-.->') || id.includes('--|') || id.includes('==|')) {
-                return match;
-            }
-            return `${close}\n${id.trim().replace(/\s+/g, '_')}${open}`;
-        })
-        // FIX: Ensure starting node IDs with spaces are underscored, but strictly PROTECT chart headers
-        .split('\n').map(line => {
-            const isHeader = /^\s*(graph|flowchart|sequenceDiagram|classDiagram|stateDiagram-v2|stateDiagram|erDiagram|pie|gantt|journey|gitGraph)(\s+|$)/i.test(line);
-            if (isHeader) return line;
-            return line.replace(/^([A-Za-z0-9_][A-Za-z0-9_\s]*?)\s*([\[\(\{])/g, (match, id, open) => {
-                // If the ID itself is a keyword, don't underscore it
-                if (/^(graph|flowchart|sequenceDiagram|classDiagram|stateDiagram-v2|stateDiagram|erDiagram|pie|gantt|journey|gitGraph)$/i.test(id.trim())) return match;
-                return id.trim().replace(/\s+/g, '_') + open;
-            });
-        }).join('\n')
-        // FIX: Missing newline between words/nodes that have a significant gap or connect to an arrow
-        // e.g., "Bootloader    Bootloader-->|Loads|" -> "Bootloader\nBootloader-->|Loads|"
-        .replace(/([a-zA-Z0-9_>\|\]\}\)])\s{2,}([a-zA-Z0-9_])/g, '$1\n$2')
-        // FIX: AI embedding unquoted JSON in labels e.g. Node[{"key":"val"}]
-        // This causes "expecting TAGEND, got DIAMOND_START" because { is a diamond shape
-        .replace(/(\[|\(|\{)\s*({[\s\S]*?})\s*(\]|\)|\})/g, (match, open, content, close) => {
-            // Clean content to be safe for a label
-            const safeContent = content.replace(/"/g, "'").replace(/\n/g, ' ');
-            return `${open}"${safeContent}"${close}`;
-        })
-        // FIX: Ensure newlines before common keywords to prevent mash-ups
-        .replace(/([\]\)}])\s*(class|style|linkStyle|click|subgraph|end)\s/gi, '$1\n$2 ')
-        // FIX: Keywords mashed together e.g. "width:2pxclass" or "End end"
-        .replace(/([0-9]+px)(class|style|end)/gi, '$1 $2')
-        // FIX: Quote labels containing parentheses or spaces inside shapes (Mermaid can be picky about this)
-        .replace(/([A-Za-z0-9_]+)\[(?![ "'])([^"\]\n\r]*?[\(\s][^"\]\n\r]*?)\]/g, '$1["$2"]')
-        .replace(/([A-Za-z0-9_]+)\((?![ "'])([^"\n\r]*?[\(\s][^"\n\r]*?)\)/g, (match, id, content) => {
-            if (content.includes('-->') || content.includes('---') || content.includes('==>') || content.includes('-.->')) return match;
-            return `${id}("${content}")`;
-        })
-        .replace(/([A-Za-z0-9_]+)\{(?![ "'])([^"\}\n\r]*?[\(\s][^"\}\n\r]*?)\}/g, '$1{"$2"}')
-
-    const mermaidKeywords = [
-        /^graph\s/i, /^flowchart\s/i, /^sequenceDiagram/i, /^classDiagram/i,
-        /^stateDiagram/i, /^erDiagram/i, /^pie/i, /^gantt/i, /^journey/i, /^gitGraph/i
-    ];
-
-    const trimmedSanitized = sanitized.trim();
-    const isMermaid = mermaidKeywords.some(regex => regex.test(trimmedSanitized));
-
-    if (isMermaid) {
-        // Chop off common conversational fluff that breaks the parser at the end
-        const explanationMatch = sanitized.match(/\n\s*(This (diagram|chart)|Here is|Note:|The above|In this diagram)/i);
-        if (explanationMatch && explanationMatch.index) {
-            sanitized = sanitized.substring(0, explanationMatch.index);
-        }
-        return sanitized.trim();
-    }
-    return sanitized.trim();
-};
 
 // --- MERMAID RENDERER ---
 export const Mermaid = ({ chart }: { chart: string }) => {
@@ -1242,7 +1228,7 @@ const MindmapInner = ({ data, onClose, documentContext }: MindmapProps) => {
                                 <h3 className={`font-black text-xl mb-4 ${theme === 'dark' ? 'text-white' : 'text-slate-800'}`}>
                                     {String(validNodesWithSubtree.find(n => n.id === focusNodeId)?.data?.label || 'Concept')}
                                 </h3>
-                                <div className="flex-1 overflow-y-auto custom-scrollbar pr-2">
+                                <div className={`flex-1 overflow-y-auto custom-scrollbar pr-2 ${theme === 'dark' ? 'text-white/90' : 'text-slate-700'}`}>
                                     {explanation.status === 'loading' && !explanation.content && (
                                         <div className="flex items-center gap-3 text-indigo-500 animate-pulse font-medium">
                                             <Loader2 className="animate-spin" size={20} /> Generating...

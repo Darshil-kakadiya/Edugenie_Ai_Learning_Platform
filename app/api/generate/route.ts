@@ -1,18 +1,24 @@
 import { NextResponse } from 'next/server';
 import { llmOrchestrator } from '@/lib/llm-orchestrator';
+import { scrubPII } from '@/lib/pii-scrubber';
 
 export const runtime = 'nodejs';
 
 export async function POST(req: Request) {
   try {
     const { message, language, continue: continueRequest, conversationHistory, mood = 'normal' } = await req.json();
+    
+    // Scrub PII from user inputs
+    const scrubbedMessage = scrubPII(message || '');
+    const scrubbedContinue = scrubPII(String(continueRequest || ''));
+
     const maxOutputTokens = 1500;
     const maxChunks = 2;
     const continueMarker = '[[CONTINUE]]';
 
     const userLine = continueRequest
       ? 'Continue the previous response without repeating. Finish any incomplete code or lists.'
-      : `User question: ${message}`;
+      : `User question: ${scrubbedMessage}`;
 
     // Mood-based adaptation logic
     const moodPrompts: Record<string, string> = {
@@ -88,9 +94,10 @@ ${userLine}`;
     if (Array.isArray(conversationHistory)) {
       conversationHistory.slice(-10).forEach((msg: any) => {
         if (msg.role && (msg.text || msg.content)) {
+          const rawContent = msg.text || msg.content;
           messages.push({
             role: msg.role === 'assistant' ? 'assistant' : 'user',
-            content: msg.text || msg.content
+            content: scrubPII(rawContent)
           });
         }
       });

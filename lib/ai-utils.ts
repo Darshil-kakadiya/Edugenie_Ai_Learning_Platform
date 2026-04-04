@@ -54,6 +54,15 @@ export const stripMarkdown = (text: string): string => {
 };
 
 /**
+ * Sanitizes potentially malformed JSON strings from LLMs.
+ */
+const sanitizeJSON = (json: string): string => {
+    return json
+        .replace(/,\s*([\]\}])/g, '$1') // Remove trailing commas
+        .replace(/([{,])\s*([a-zA-Z0-9_]+)\s*:/g, '$1"$2":'); // Quote unquoted keys
+};
+
+/**
  * Robustly extracts the first balanced JSON object or array from a string.
  * Handles conversational fluff and markdown wrapping.
  */
@@ -113,7 +122,7 @@ export const extractJSON = (text: string): string => {
                 if (stack.length > 0 && stack[stack.length - 1] === char) {
                     stack.pop();
                     if (stack.length === 0) {
-                        return clean.substring(startIdx, i + 1);
+                        return sanitizeJSON(clean.substring(startIdx, i + 1));
                     }
                 }
             }
@@ -134,5 +143,102 @@ export const extractJSON = (text: string): string => {
         repaired += stack.pop();
     }
 
-    return repaired;
+    return sanitizeJSON(repaired);
+};
+
+/**
+ * Robustly extracts and repairs Mermaid diagram code from text.
+ * Handles common AI hallucinations such as mashed headers and unquoted labels.
+ */
+export const extractMermaid = (text: string): string => {
+    if (!text) return "";
+    
+    // 1. Check if the AI strictly wrapped it inside mermaid markdown first
+    const mdMatch = text.match(/```mermaid\s*([\s\S]*?)```/i);
+    let clean = text;
+    if (mdMatch) {
+        clean = mdMatch[1].trim();
+    } else {
+        clean = text.trim();
+    }
+    
+    // FIX: Ensure starting node IDs with spaces are underscored, but strictly PROTECT chart headers and keywords
+    const trimmedClean = clean.trim();
+    const isClassDiagram = /^classDiagram/i.test(trimmedClean);
+    const keywordsToProtect = [
+        'class', 'subgraph', 'state', 'direction', 'note', 'participant', 'actor',
+        'boundary', 'control', 'entity', 'database', 'collections', 'style',
+        'linkStyle', 'click', 'callback', 'end'
+    ];
+
+    let sanitized = clean
+        .replace(/<mermaid-node>/g, '').replace(/<\/mermaid-node>/g, '') // strip any processed tags
+        .replace(/-->\|([^|]+)\|>/g, '-->|$1|') // fixes -->|Text|>
+        .replace(/-\.->\|([^|]+)\|>/g, '-.->|$1|') // fixes -.->|Text|>
+        .replace(/==>\|([^|]+)\|>/g, '==>|$1|') // fixes ==>|Text|>
+        // FIX: Prepend "graph TD" if only LR/TD/etc. is specified
+        .replace(/^\s*(TD|LR|TB|BT|RL)\s+/i, 'graph $1\n')
+        // FIX: FORCE a newline after the chart type declaration
+        .replace(/^(graph\s+(?:TD|LR|TB|BT|RL)|flowchart\s+(?:TD|LR|TB|BT|RL)|sequenceDiagram|classDiagram|stateDiagram-v2|stateDiagram|erDiagram|pie|gantt|journey|gitGraph)\s*([A-Za-z0-9\[\{\(])/gim, '$1\n$2')
+        // FIX: Specifically handle the "title" keyword mashed with graph declaration
+        .replace(/^(graph\s+(?:TD|LR|TB|BT|RL)|flowchart\s+(?:TD|LR|TB|BT|RL))title/gim, '$1\ntitle')
+        // FIX: FORCE a newline between chained node definitions
+        .replace(/([\]\)\}])\s*([A-Za-z0-9_][^\]\)\}]*?)\s*([\[\(\{])/g, (match, close, id, open) => {
+            if (id.includes('-->') || id.includes('---') || id.includes('==>') || id.includes('-.->') || id.includes('--|') || id.includes('==|')) {
+                return match;
+            }
+            const trimmedId = id.trim();
+            const firstWord = trimmedId.split(/\s+/)[0].toLowerCase();
+            if (keywordsToProtect.includes(firstWord)) return match;
+            
+            return `${close}\n${trimmedId.replace(/\s+/g, '_')}${open}`;
+        })
+        // FIX: Ensure starting node IDs with spaces are underscored
+        .split('\n').map(line => {
+            const isHeader = /^\s*(graph|flowchart|sequenceDiagram|classDiagram|stateDiagram-v2|stateDiagram|erDiagram|pie|gantt|journey|gitGraph)(\s+|$)/i.test(line);
+            if (isHeader) return line;
+            return line.replace(/^([A-Za-z0-9_][A-Za-z0-9_\s]*?)\s*([\[\(\{])/g, (match, id, open) => {
+                const trimmedId = id.trim();
+                const firstWord = trimmedId.split(/\s+/)[0].toLowerCase();
+                if (keywordsToProtect.includes(firstWord) || /^(graph|flowchart|sequenceDiagram|classDiagram|stateDiagram-v2|stateDiagram|erDiagram|pie|gantt|journey|gitGraph)$/i.test(trimmedId)) {
+                    return match;
+                }
+                return trimmedId.replace(/\s+/g, '_') + open;
+            });
+        }).join('\n')
+        // FIX: AI embedding unquoted JSON in labels
+        .replace(/(\[|\(|\{)\s*({[\s\S]*?})\s*(\]|\)|\})/g, (match, open, content, close) => {
+            const safeContent = content.replace(/"/g, "'").replace(/\n/g, ' ');
+            return `${open}"${safeContent}"${close}`;
+        })
+        // FIX: Quote labels containing parentheses or spaces inside shapes
+        .replace(/([A-Za-z0-9_]+)\[(?![ "'])([^"\]\n\r]*?[\(\s][^"\]\n\r]*?)\]/g, (match, id, content) => {
+            if (isClassDiagram) return match;
+            return `${id}["${content}"]`;
+        })
+        .replace(/([A-Za-z0-9_]+)\((?![ "'])([^"\n\r]*?[\(\s][^"\n\r]*?)\)/g, (match, id, content) => {
+            if (isClassDiagram) return match;
+            if (content.includes('-->') || content.includes('---') || content.includes('==>') || content.includes('-.->')) return match;
+            return `${id}("${content}")`;
+        })
+        .replace(/([A-Za-z0-9_]+)\{(?![ "'])([^"\}\n\r]*?[\(\s][^"\}\n\r]*?)\}/g, (match, id, content) => {
+            if (isClassDiagram) return match;
+            return `${id}{"${content}"}`;
+        });
+
+    const mermaidKeywords = [
+        /^graph\s/i, /^flowchart\s/i, /^sequenceDiagram/i, /^classDiagram/i,
+        /^stateDiagram/i, /^erDiagram/i, /^pie/i, /^gantt/i, /^journey/i, /^gitGraph/i
+    ];
+
+    const trimmedSanitized = sanitized.trim();
+    const isMermaid = mermaidKeywords.some(regex => regex.test(trimmedSanitized));
+
+    if (isMermaid) {
+        const explanationMatch = sanitized.match(/\n\s*(This (diagram|chart)|Here is|Note:|The above|In this diagram)/i);
+        if (explanationMatch && explanationMatch.index) {
+            sanitized = sanitized.substring(0, explanationMatch.index);
+        }
+    }
+    return sanitized.trim();
 };

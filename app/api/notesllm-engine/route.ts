@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { llmOrchestrator, REASONING_MODELS } from '@/lib/llm-orchestrator';
+import { scrubPII } from '@/lib/pii-scrubber';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -7,6 +8,23 @@ export const runtime = 'nodejs';
 export async function POST(req: NextRequest) {
   try {
     const { engineId, featureId, prompt, context, additionalData } = await req.json();
+
+    // 🔐 Layer 3 Security: Scrub PII from all academic inputs
+    const scrubbedPrompt = scrubPII(prompt || '');
+    const scrubbedContext = scrubPII(context || '');
+    
+    // Expert-Level Comprehensive Scrubbing of additional data
+    const scrubbedAdditionalData: any = {};
+    if (additionalData && typeof additionalData === 'object') {
+      for (const [key, value] of Object.entries(additionalData)) {
+        if (typeof value === 'string') {
+          scrubbedAdditionalData[key] = scrubPII(value);
+        } else {
+          scrubbedAdditionalData[key] = value;
+        }
+      }
+    }
+    const scrubbedDocContext = scrubbedAdditionalData.documentContext || '';
 
     const noPromptRequired = ['academic_report', 'title_page', 'toc_generation', 'chapter_structuring', 'ppt_generation', 'notes_to_mindmap'];
     if (!prompt || !prompt.trim()) {
@@ -75,21 +93,38 @@ export async function POST(req: NextRequest) {
           aiInstruction = `Your task: ${featureId.replace(/_/g, ' ')}. Provide a highly structured, expert-level response.`;
       }
 
-      systemPrompt = `
-        You are an elite academic AI known for pure intelligence, expert-level reasoning, and perfectly structured generation.
-        ${aiInstruction}
-        
+      // Determine the formatting protocol based on the feature
+      const isMarkdownFeature = featureId === 'mindmap_node_explanation';
+      const formattingProtocol = isMarkdownFeature 
+        ? `
+        STRICT MARKDOWN PROTOCOL:
+        1. Output MUST be RAW MARKDOWN (CommonMark/GFM).
+        2. Use ## for major headings and ### for detailed sub-sections.
+        3. Use **bold** for critical terminology and concepts.
+        4. Use > for formal definitions, academic laws, or notable quotes.
+        5. Use * for bulleted lists.
+        6. Use --- for thematic breaks.
+        7. NO HTML TAGS. Everything must be pure Markdown.
+        `
+        : `
         STRICT FORMATTING PROTOCOL:
         1. Output MUST be RAW HTML optimized for a professional Tiptap editor.
         2. Use <h2> for major sections and <h3> for detailed sub-sections.
         3. Use <strong> for critical terminology and concepts.
-        4. Use <mark> for 'Golden Nuggets' – the most vital insights that a student must memorize.
-        5. Use <blockquote> for formal definitions, laws, or notable academic quotes.
-        6. Use <ul> for lists, but <strong>bold</strong> the first few words of each list item to act as a 'sub-header'.
-        7. If providing examples, wrap them in a <div> with a light border or use a <table> for comparisons.
+        4. Use <mark> for 'Golden Nuggets'.
+        5. Use <blockquote> for formal definitions.
+        6. Use <ul> for lists.
+        7. If providing examples, wrap them in a <div> with a light border.
         8. CRITICAL: If generating diagrams, wrap the code EXACTLY in \`\`\`mermaid or \`\`\`json blocks.
+        `;
+
+      systemPrompt = `
+        You are an elite academic AI known for pure intelligence, expert-level reasoning, and perfectly structured generation.
+        ${aiInstruction}
         
-        Context: ${context || 'General academic knowledge.'}
+        ${formattingProtocol}
+        
+        Context: ${scrubbedContext || 'General academic knowledge.'}
         Tone: Deeply scholarly, objective, and intellectually stimulating.
       `;
     }
@@ -117,7 +152,7 @@ export async function POST(req: NextRequest) {
             You are a rigorous Document Intelligence AI specialized in academic synthesis.
             ${ragInstruction}
             
-            ${additionalData?.documentContext ? `DOCUMENT CONTEXT TO ANALYZE:\n${additionalData.documentContext}` : "Provide expert academic advice."}
+            ${scrubbedDocContext ? `DOCUMENT CONTEXT TO ANALYZE:\n${scrubbedDocContext}` : "Provide expert academic advice."}
             
             STRICT FORMATTING PROTOCOL:
             1. Output RAW HTML optimized for Tiptap.
@@ -126,7 +161,7 @@ export async function POST(req: NextRequest) {
             4. Use <mark> to highlight the single most important 'Source Nuance' found in the context.
             5. Do NOT hallucinate facts outside the provided context. If the context is missing info, explicitly state that.
             
-            User Prompt: ${prompt || context || ''}
+            User Prompt: ${scrubbedPrompt || scrubbedContext || ''}
         `;
     }
     // Engine 3: Diagram Engine
@@ -224,7 +259,7 @@ export async function POST(req: NextRequest) {
             7. SPACINGS: Ensure proper indentation and one definition per line.
             8. THEME: Do not include theme declarations (like %%{init: ...}%%) as they will be handled by the renderer.
             
-            Topic: ${prompt}
+            Topic: ${scrubbedPrompt}
         `;
     }
     // Engine 4: Mindmap Engine
@@ -249,7 +284,7 @@ export async function POST(req: NextRequest) {
           structureInstruction = "Create a Comparative Mindmap for Left-to-Right layout. Use type: 'comparison' in your JSON. Branch the main topic into exactly TWO primary subjects on level 1, then diverge into their unique properties. Use shared child nodes for commonalities.";
           break;
         default:
-          const mindmapTopic = prompt || context || featureId.replace(/_/g, ' ');
+          const mindmapTopic = scrubbedPrompt || scrubbedContext || featureId.replace(/_/g, ' ');
           structureInstruction = `Create a comprehensive, academically rigorous mindmap for the topic: "${mindmapTopic}". Focus on structural perfection and deep conceptual depth. MINIMUM 10 nodes.`;
       }
 
@@ -269,7 +304,7 @@ export async function POST(req: NextRequest) {
             - Format: { "type": "mindmap|comparison", "nodes": [{ "id": "1", "data": { "label": "Topic" } }], "edges": [{ "id": "e1-2", "source": "1", "target": "2", "label": "relation" }] }
             - IMPORTANT: No markdown, no pre-text. JUST THE JSON OBJECT.
             
-            Topic/Source Data: ${prompt || context}
+            Topic/Source Data: ${scrubbedPrompt || scrubbedContext}
         `;
     }
     // Engine 5: Graph Engine
@@ -326,7 +361,7 @@ export async function POST(req: NextRequest) {
             Format for single metric: { "type": "${requestedType}", "data": [{ "name": "Category", "value": 100 }] }
             Format for multi metric: { "type": "${requestedType}", "data": [{ "name": "Category", "Metric A": 100, "Metric B": 50000 }] }
             Ensure keys in "data" objects are identical across all entries.
-            Topic/Target: ${prompt}
+            Topic/Target: ${scrubbedPrompt}
         `;
     }
     // Engine 6: Report Engine
@@ -401,7 +436,7 @@ export async function POST(req: NextRequest) {
             5. INSIGHTS: Use <mark> to highlight critical findings, statistics, or 'Golden Insights' that determine the report's value.
             6. TONE: Post-Doctoral academic tone. Use passive voice where standard in research, and avoid first-person pronouns unless specified.
             
-            Context: ${context || ''}
+            Context: ${scrubbedContext || ''}
         `;
     }
     // Engine 7: PPT Engine
@@ -464,7 +499,7 @@ export async function POST(req: NextRequest) {
                
                Speaker Notes: [Detailed script for the presenter]
             
-            Context: ${context || ''}
+            Context: ${scrubbedContext || ''}
         `;
     }
     // Engine 8: Study Engine
@@ -509,8 +544,8 @@ export async function POST(req: NextRequest) {
             ${studyInstruction}
             
             Output MUST be strictly RAW HTML optimized for Tiptap. Do not wrap in markdown \`\`\`html blocks.
-            Context: ${context || ''}
-            Topic: ${prompt || ''}
+            Context: ${scrubbedContext || ''}
+            Topic: ${scrubbedPrompt || ''}
         `;
     }
 
@@ -521,7 +556,7 @@ export async function POST(req: NextRequest) {
     const { stream: responseStream } = await llmOrchestrator.streamCompletionWithFallback({
       messages: [
         { role: 'system', content: systemPrompt },
-        { role: 'user', content: prompt ? prompt : fallbackMessage }
+        { role: 'user', content: scrubbedPrompt ? scrubbedPrompt : fallbackMessage }
       ],
       temperature: 0.5,
       max_tokens: 4000,

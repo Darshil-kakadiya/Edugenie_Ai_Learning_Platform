@@ -27,9 +27,13 @@ export class LocalLLMService {
      */
     static async generate(prompt: string, model: string = 'tinyllama'): Promise<string> {
         try {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 10000); // 10s timeout for generation
+
             const response = await fetch(this.OLLAMA_URL, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                signal: controller.signal,
                 body: JSON.stringify({
                     model: model,
                     prompt: prompt,
@@ -40,6 +44,7 @@ export class LocalLLMService {
                     }
                 })
             });
+            clearTimeout(timeoutId);
 
             if (!response.ok) {
                 throw new Error(`Ollama error: ${response.statusText}`);

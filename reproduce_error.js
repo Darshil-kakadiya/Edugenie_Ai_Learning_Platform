@@ -1,12 +1,32 @@
 
-async function test() {
-  const response = await fetch('http://localhost:3000/api/generate-pdf', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ html: '<h1>Test</h1>', title: 'Test PDF' })
-  });
-  console.log(response.status);
-  const data = await response.json();
-  console.log(data);
+// Mocking the environment if needed or just testing the logic
+const malformedJSON = `
+{
+  "nodes": [
+    {"id": "1", "label": "Android 13"},
+    {"id": "2", "label": "Mobile OS"},
+  ],
+  "edges": []
 }
-test();
+`;
+
+console.log("Original malformed JSON snippet:");
+console.log('...le OS"}}, ], "edges""...');
+
+try {
+    JSON.parse(malformedJSON);
+    console.log("Parsed successfully (unexpected)");
+} catch (e) {
+    console.log("Caught expected error:", e.message);
+}
+
+const cleaned = malformedJSON.replace(/,\s*([\]\}])/g, '$1');
+console.log("Cleaned JSON:");
+console.log(cleaned);
+
+try {
+    JSON.parse(cleaned);
+    console.log("Parsed successfully after cleaning!");
+} catch (e) {
+    console.log("Still failed to parse:", e.message);
+}

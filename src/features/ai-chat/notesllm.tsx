@@ -29,9 +29,10 @@ import { saveAs } from "file-saver";
 import PptxGenJS from "pptxgenjs";
 import { asBlob } from "html-docx-js-typescript";
 import { ENGINES, FEATURES } from "@/app/components/EngineConstants";
+import { extractJSON, extractMermaid, stripMarkdown } from "@/lib/ai-utils";
 import { MermaidExtension } from "../visual-engine/MermaidExtension";
 import { GraphExtension } from "../visual-engine/GraphExtension";
-import { Mindmap, parseMindmap, stripMarkdown, extractJSON, extractMermaid, renderMermaidToPNG, FlowchartRenderer } from "../visual-engine/VisualRenderer";
+import { Mindmap, parseMindmap, renderMermaidToPNG, FlowchartRenderer } from "../visual-engine/VisualRenderer";
 
 // --- FLOWCHART EXTENSION ---
 const FlowchartExtension = Node.create({
@@ -575,10 +576,18 @@ export default function NotesLLM() {
     setIsEngineGenerating(true);
     try {
       editor.chain().focus().run();
+      const docContext = agentFiles.map(f => `[Source: ${f.name}]\n${f.content}`).join('\n\n');
+      
       const response = await fetch("/api/notesllm-engine", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ engineId: selectedEngine, featureId, prompt, context }),
+        body: JSON.stringify({ 
+          engineId: selectedEngine, 
+          featureId, 
+          prompt, 
+          context,
+          additionalData: { documentContext: docContext }
+        }),
         signal: abortControllerRef.current.signal
       });
 
@@ -840,15 +849,15 @@ export default function NotesLLM() {
       try {
         console.log("[PDF] Attempting client-side fallback...");
         const html2pdf = (await import('html2pdf.js')).default;
-        const editorElement = document.querySelector('.ProseMirror');
+        const editorElement = document.querySelector('.ProseMirror') as HTMLElement;
         
         if (editorElement) {
           const opt = {
             margin: 10,
             filename: `${notesList.find((n: Note) => n.id === activeNoteId)?.title || "note"}.pdf`,
-            image: { type: 'jpeg', quality: 0.98 },
+            image: { type: 'jpeg' as const, quality: 0.98 },
             html2canvas: { scale: 2, useCORS: true, logging: false },
-            jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+            jsPDF: { unit: 'mm' as const, format: 'a4', orientation: 'portrait' as const }
           };
           
           await html2pdf().set(opt).from(editorElement).save();
@@ -935,7 +944,7 @@ export default function NotesLLM() {
         }
 
         slide.addText(title, { x: 0.5, y: 0.4, w: '90%', h: 0.8, fontSize: 36, bold: true, color: theme.title, fontFace: 'Arial', margin: 0, valign: 'middle' });
-        slide.addShape(pptx.ShapeType.line, { x: 0.5, y: 1.2, w: 2.0, h: 0, line: { color: theme.accent, width: 3 } });
+        slide.addShape(pptx.ShapeType.line, { x: 0.5, y: 1.3, w: 2.5, h: 0, line: { color: theme.accent, width: 3 } });
 
         const mermaidMatch = bodyText.match(/```mermaid\s*([\s\S]*?)```/i);
         const graphMatch = bodyText.match(/```(?:json|graph)[\s\S]*?\n([\s\S]*?)```/i);
@@ -987,9 +996,35 @@ export default function NotesLLM() {
             } else {
               // GRAPH detected in PPT
               const rawData = Array.isArray(jsonObj) ? jsonObj : jsonObj.data;
-              if (rawData) {
-                const chartData = [{ name: "Data", labels: rawData.map((d: any) => String(d.name || d.label || 'Item')), values: rawData.map((d: any) => d.value ?? 0) }];
-                slide.addChart(pptx.ChartType.bar, chartData, { x: 5.2, y: 1.5, w: 4.3, h: 3.8, showValue: true, barDir: 'col', chartColors: [theme.accent] });
+              if (rawData && rawData.length > 0) {
+                const firstObj = rawData[0];
+                const labelKeys = ['name', 'label', 'Category', 'period', 'Year', 'month'];
+                const labelKey = Object.keys(firstObj).find(k => labelKeys.includes(k)) || Object.keys(firstObj)[0];
+                const labelsArr = rawData.map((d: any) => String(d[labelKey] || 'Item'));
+                
+                // Identify all potential numeric keys (excluding the label key)
+                const valueKeys = Object.keys(firstObj).filter(k => k !== labelKey && !isNaN(parseFloat(String(firstObj[k]))));
+                
+                let chartData;
+                if (valueKeys.length > 0) {
+                  chartData = valueKeys.map(key => ({
+                    name: key,
+                    labels: labelsArr,
+                    values: rawData.map((d: any) => {
+                       const val = parseFloat(String(d[key]));
+                       return isNaN(val) ? 0 : val;
+                    })
+                  }));
+                } else {
+                  chartData = [{ name: "Data", labels: labelsArr, values: rawData.map(() => 0) }];
+                }
+                
+                slide.addChart(pptx.ChartType.bar, chartData, { 
+                  x: 5.2, y: 1.5, w: 4.3, h: 3.8, 
+                  showValue: true, 
+                  barDir: 'col', 
+                  chartColors: [theme.accent, '3b82f6', '10b981', 'f59e0b', 'ef4444', '8b5cf6'] 
+                });
               }
             }
           } catch (e) { console.error("PPT Visual Error", e); }

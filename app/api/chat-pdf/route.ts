@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabaseClient';
 import { llmOrchestrator, VISION_MODELS } from '@/lib/llm-orchestrator';
 import { EmbeddingService } from '@/lib/embedding-service';
+import { scrubPII } from '@/lib/pii-scrubber';
 
 export async function POST(request: NextRequest) {
   try {
@@ -50,6 +51,9 @@ export async function POST(request: NextRequest) {
     }
 
     // 2. System Prompt Build
+    // Scrub PII from context to protect data before sending to LLM
+    const scrubbedContext = scrubPII(context);
+
     const systemPrompt = `You are an advanced AI PDF Tutor system${isMultimodal ? ' with Visual Intelligence' : ''}.
 
 Your job is to answer user questions based ONLY on the provided document content with 98–100% accuracy.
@@ -75,22 +79,28 @@ ANSWER FORMAT:
 3. USE bullet points, examples from the text, or a short summary to enhance readability.
 
 PROCESSED DOCUMENT CONTEXT:
-${context}`;
+${scrubbedContext}`;
 
     // 3. Select Model & Prepare Messages Array
     const messages: any[] = [
       { role: 'system', content: systemPrompt }
     ];
 
-    const recentHistory = Array.isArray(conversationHistory) ? conversationHistory.slice(-12) : [];
+    // Scrub history to prevent leakage
+    const recentHistory = Array.isArray(conversationHistory) ? conversationHistory.slice(-12).map((msg: any) => ({
+      ...msg,
+      content: scrubPII(msg.content || msg.text || '')
+    })) : [];
     messages.push(...recentHistory);
+
+    const scrubbedMessage = scrubPII(message || "Summarize the key points.");
 
     if (isMultimodal) {
       // Multimodal Message Format
       const contentParts: any[] = [
         { 
           type: "text", 
-          text: message || "Analyze these pages and relate them to our study goals." 
+          text: scrubbedMessage || "Analyze these pages and relate them to our study goals." 
         }
       ];
       images.forEach((img: string) => {
@@ -104,7 +114,7 @@ ${context}`;
       // Standard Text Format
       const userContent = continueRequest 
         ? 'Continue from your last response without repeating. Finish any incomplete code or lists.' 
-        : (message || "Summarize the key points.");
+        : scrubbedMessage;
       messages.push({ role: 'user', content: userContent });
     }
 

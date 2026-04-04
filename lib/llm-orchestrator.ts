@@ -1,131 +1,168 @@
 import Groq from 'groq-sdk';
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { LocalLLMService } from './local-llm';
+import { SecurityManager } from './security-layers';
 
-export type ModelProvider = 'groq' | 'google' | 'local';
+export type ModelProvider = 'groq' | 'google' | 'local' | 'openrouter';
 
 export type ModelConfig = {
     model: string;
     description: string;
     maxTokens: number;
     provider: ModelProvider;
+    tpmLimit?: number;
 };
 
-const PROFESSIONAL_ERROR = `🚫 All AI models are currently unavailable.
-
-This usually happens when:
-• Daily quota is exceeded
-• Rate limits are reached
-
-⏳ Please try again later (some models reset within minutes, others in 24 hours).`;
-
-/**
- * Global tracker to manage rate limits across all requests.
- */
+// Global rate limit tracker to share state across requests
 class RateLimitTracker {
-    private static blacklist = new Map<string, number>();
-    private static readonly DEFAULT_DURATION = 24 * 60 * 60 * 1000; // 24 hours
+    private static instance: RateLimitTracker;
+    private blacklist: Map<string, number> = new Map();
 
-    static isBlacklisted(provider: string, model: string): boolean {
-        const key = `${provider}:${model}`;
-        const expiry = this.blacklist.get(key);
+    private constructor() { }
+
+    static getInstance(): RateLimitTracker {
+        if (!RateLimitTracker.instance) {
+            RateLimitTracker.instance = new RateLimitTracker();
+        }
+        return RateLimitTracker.instance;
+    }
+
+    blacklistModel(model: string, durationMs: number = 60000) {
+        console.log(`[RateLimitTracker] Blacklisting ${model} for ${durationMs / 1000}s`);
+        this.blacklist.set(model, Date.now() + durationMs);
+    }
+
+    isBlacklisted(model: string): boolean {
+        const expiry = this.blacklist.get(model);
         if (!expiry) return false;
         if (Date.now() > expiry) {
-            this.blacklist.delete(key);
+            this.blacklist.delete(model);
             return false;
         }
         return true;
     }
 
-    static markRateLimited(provider: string, model: string, error: any) {
-        let duration = 5 * 60 * 1000; // default 5 min
-
-        if (error.message?.toLowerCase().includes('daily') ||
-            error.message?.toLowerCase().includes('quota')) {
-            duration = 24 * 60 * 60 * 1000; // 24h
-        }
-
-        const key = `${provider}:${model}`;
-        console.warn(`[RateLimitTracker] Blacklisting ${key} for ${duration / 60000} minutes.`);
-        this.blacklist.set(key, Date.now() + duration);
-    }
-
-    static clearProvider(provider: string, model?: string) {
-        if (model) {
-            this.blacklist.delete(`${provider}:${model}`);
-        } else {
-            for (const key of this.blacklist.keys()) {
-                if (key.startsWith(`${provider}:`)) {
-                    this.blacklist.delete(key);
-                }
-            }
-        }
-    }
-
-    static getResetInfo(modelSequence: typeof DEFAULT_MODELS) {
-        const now = Date.now();
-        const limits = modelSequence.map(m => {
-            const expiry = this.blacklist.get(`${m.provider}:${m.model}`);
-            return {
-                model: m.model,
-                isLimited: expiry ? expiry > now : false,
-                resetsIn: expiry ? Math.max(0, expiry - now) : 0
-            };
-        });
-        return limits;
+    clearBlacklist() {
+        this.blacklist.clear();
     }
 }
 
+const rateLimitTracker = RateLimitTracker.getInstance();
+
+// ✅ PRODUCTION-GRADE: 100% FREE + SAFE MODELS (NO BILLING REQUIRED)
+
 export const DEFAULT_MODELS: ModelConfig[] = [
-    { model: 'llama-3.3-70b-versatile', description: 'Groq Flagship', maxTokens: 128000, provider: 'groq' },
-    { model: 'gemini-1.5-pro', description: 'Google Pro', maxTokens: 2000000, provider: 'google' },
-    { model: 'gemini-2.5-pro', description: 'Google 2.5 Pro', maxTokens: 2000000, provider: 'google' },
-    { model: 'llama-3.1-70b-versatile', description: 'Groq Stable', maxTokens: 128000, provider: 'groq' },
-    { model: 'mixtral-8x7b-32768', description: 'Groq MoE', maxTokens: 32768, provider: 'groq' },
-    { model: 'llama-3.1-8b-instant', description: 'Fast fallback', maxTokens: 128000, provider: 'groq' },
-    { model: 'tinyllama', description: 'Offline', maxTokens: 2048, provider: 'local' }
+    // 🔥 PRIMARY (Instant Speed + High Quality)
+    { model: 'llama-3.1-8b-instant', description: 'Groq Fast 8B', maxTokens: 128000, provider: 'groq' },
+    { model: 'llama-3.3-70b-versatile', description: 'Groq 70B Elite', maxTokens: 128000, provider: 'groq' },
+
+    // 🔥 AUTOMATIC RESILIENCE (OR Forever Free)
+    { model: 'openrouter/auto', description: 'Auto-Free Router (A)', maxTokens: 128000, provider: 'openrouter' },
+    { model: 'openrouter/free', description: 'Auto-Free Router (B)', maxTokens: 128000, provider: 'openrouter' },
+
+    // 🔥 HIGH INTELLIGENCE (Large context free)
+    { model: 'openai/gpt-oss-120b', description: 'MoE 120B (OpenAI)', maxTokens: 128000, provider: 'groq' },
+    { model: 'openai/gpt-oss-20b', description: 'Stable 20B (OpenAI)', maxTokens: 128000, provider: 'groq' },
+    { model: 'nvidia/nemotron-3-super-120b-a12b:free', description: 'Nemotron 120B Free', maxTokens: 262000, provider: 'openrouter' },
+    { model: 'gemini-2.5-flash', description: 'Google Flash', maxTokens: 1000000, provider: 'google' },
+
+    // 🔥 HEAVY (fallback only)
+    { model: 'gemini-2.5-pro', description: 'Google Pro', maxTokens: 2000000, provider: 'google' },
+
+    // 🔥 GOOGLE QUALITY (Safe Daily Quota)
+    { model: 'gemini-2.5-flash-lite', description: 'Gemini Lite (Free Tier)', maxTokens: 1000000, provider: 'google' },
+
+    // 🔥 OFFLINE FALLBACK
+    { model: 'tinyllama', description: 'Offline Local', maxTokens: 2048, provider: 'local' }
 ];
+
 
 export const VISION_MODELS: ModelConfig[] = [
-    { model: 'gemini-1.5-flash', description: 'Best Vision', maxTokens: 1000000, provider: 'google' },
-    { model: 'gemini-2.5-flash', description: 'Google 2.5 Vision', maxTokens: 1000000, provider: 'google' },
-    { model: 'llama-3.2-90b-vision-preview', description: 'Groq Vision', maxTokens: 128000, provider: 'groq' },
-    { model: 'llama-3.2-11b-vision-preview', description: 'Groq Lite Vision', maxTokens: 128000, provider: 'groq' },
-    { model: 'tinyllama', description: 'Offline', maxTokens: 2048, provider: 'local' }
+    // 🔥 Primary vision (Best-in-class Free Vision)
+    { model: 'gemini-2.5-flash-lite', description: 'Vision Flash Lite', maxTokens: 1000000, provider: 'google' },
+    { model: 'gemini-2.5-flash', description: 'Best Vision', maxTokens: 1000000, provider: 'google' },
+
+    // 🔥 Groq text-only fallback (Fast + Reliable)
+    { model: 'llama-3.1-8b-instant', description: 'Groq fallback', maxTokens: 128000, provider: 'groq' },
+
+    // 🔥 Offline
+    { model: 'tinyllama', description: 'Offline Local', maxTokens: 2048, provider: 'local' }
 ];
+
 
 export const FAST_MODELS: ModelConfig[] = [
-    { model: 'llama-3.1-8b-instant', description: 'Fastest', maxTokens: 128000, provider: 'groq' },
-    { model: 'gemini-1.5-flash', description: 'Google Fast', maxTokens: 1000000, provider: 'google' },
-    { model: 'gemini-2.5-flash', description: 'Google 2.5 Flash', maxTokens: 1000000, provider: 'google' },
-    { model: 'gemma2-9b-it', description: 'Light Groq', maxTokens: 8192, provider: 'groq' },
-    { model: 'tinyllama', description: 'Offline', maxTokens: 2048, provider: 'local' }
+    // 🔥 ULTRA-FAST (Groq Flagships)
+    { model: 'llama-3.1-8b-instant', description: 'Ultra Fast Groq 8B', maxTokens: 128000, provider: 'groq' },
+    { model: 'openai/gpt-oss-safeguard-20b', description: 'Groq Guard (OSS)', maxTokens: 128000, provider: 'groq' },
+    { model: 'llama-guard-3-8b', description: 'Groq Guard (Instant)', maxTokens: 128000, provider: 'groq' },
+
+    // 🔥 QUALITY FAST (OR Free + Verified Nano)
+    { model: 'openrouter/auto', description: 'Auto-Fast (Free)', maxTokens: 128000, provider: 'openrouter' },
+    { model: 'nvidia/nemotron-nano-9b-v2:free', description: 'Nemotron Nano Fast', maxTokens: 128000, provider: 'openrouter' },
+    { model: 'arcee-ai/trinity-mini:free', description: 'Trinity Mini Fast', maxTokens: 128000, provider: 'openrouter' },
+    { model: 'gemini-2.5-flash', description: 'Google Fast', maxTokens: 1000000, provider: 'google' },
+
+    // 🔥 GOOGLE FAST (Safe Daily Quota)
+    { model: 'gemini-2.5-flash-lite', description: 'Flash Lite 2.5', maxTokens: 1000000, provider: 'google' },
+
+    // 🔥 OFFLINE
+    { model: 'tinyllama', description: 'Offline Local', maxTokens: 2048, provider: 'local' }
 ];
 
+
 export const REASONING_MODELS: ModelConfig[] = [
-    { model: 'llama-3.3-70b-versatile', description: 'Best reasoning', maxTokens: 128000, provider: 'groq' },
-    { model: 'gemini-1.5-pro', description: 'Deep reasoning', maxTokens: 2000000, provider: 'google' },
-    { model: 'gemini-2.5-pro', description: 'Google 2.5 Reasoning', maxTokens: 2000000, provider: 'google' },
-    { model: 'mixtral-8x7b-32768', description: 'MoE reasoning', maxTokens: 32768, provider: 'groq' },
-    { model: 'tinyllama', description: 'Offline', maxTokens: 2048, provider: 'local' }
+    // 🔥 BEST-IN-CLASS (Verified 2026 Free Intelligence)
+    { model: 'meta-llama/llama-4-scout-17b-16e-instruct', description: 'Llama 4 Scout (NEW)', maxTokens: 128000, provider: 'groq' },
+    { model: 'gemini-1.5-pro-latest', description: 'Gemini 1.5 Pro', maxTokens: 2000000, provider: 'google' },
+    { model: 'openai/gpt-oss-120b', description: 'MoE 120B (Best Logic)', maxTokens: 128000, provider: 'groq' },
+    { model: 'nvidia/nemotron-3-super-120b-a12b:free', description: 'Nemotron 120B Elite', maxTokens: 128000, provider: 'openrouter' },
+    { model: 'llama-3.3-70b-versatile', description: 'Groq 70B Reasoning', maxTokens: 128000, provider: 'groq' },
+    // 🔥 GOOGLE fallback
+    { model: 'gemini-2.5-pro', description: 'Deep reasoning', maxTokens: 2000000, provider: 'google' },
+
+    // 🔥 FAST fallback
+    { model: 'llama-3.1-8b-instant', description: 'Fast fallback', maxTokens: 128000, provider: 'groq' },
+
+    // 🔥 AUTO-ROUTING (OR Forever Free)
+    { model: 'openrouter/auto', description: 'Auto-Free Router (Backup)', maxTokens: 128000, provider: 'openrouter' },
+    { model: 'openrouter/free', description: 'Auto-Free Backup (B)', maxTokens: 128000, provider: 'openrouter' },
+
+    // 🔥 OFFLINE
+    { model: 'tinyllama', description: 'Offline Local', maxTokens: 2048, provider: 'local' }
 ];
 
 export class LLMOrchestrator {
     private groq: Groq;
     private googleAI: GoogleGenerativeAI;
+    private openrouterKey: string;
 
     constructor() {
         const groqKey = process.env.GROQ_API_KEY;
         const googleKey = process.env.GENERATIVE_API_KEY || process.env.GOOGLE_SEARCH_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY || '';
+        this.openrouterKey = process.env.OPENROUTER_API_KEY || '';
 
         this.groq = new Groq({ apiKey: groqKey || 'missing_key' });
-        
-        if (!googleKey) {
-            console.warn("⚠️ Google API key missing. Google models disabled.");
-            this.googleAI = undefined as any;
-        } else {
-            this.googleAI = new GoogleGenerativeAI(googleKey);
+        this.googleAI = new GoogleGenerativeAI(googleKey);
+    }
+
+    private normalizeFinishReason(reason: string | undefined, provider: string): string {
+        if (!reason) return 'stop';
+        const lowerReason = reason.toLowerCase();
+
+        if (provider === 'google') {
+            if (lowerReason === 'max_tokens' || lowerReason === 'length') return 'length';
+            if (lowerReason === 'safety' || lowerReason === 'blocked') return 'content_filter';
         }
+
+        if (lowerReason === 'length' || lowerReason === 'max_tokens') return 'length';
+        if (lowerReason === 'content_filter' || lowerReason === 'sensitive') return 'content_filter';
+
+        return 'stop';
+    }
+
+    private estimateTokens(messages: any[]): number {
+        const text = messages.map(m => `${m.role}: ${m.content}`).join('\n');
+        return Math.ceil(text.length / 3.5);
     }
 
     async chatCompletionWithFallback(params: any, modelSequence = DEFAULT_MODELS) {
@@ -135,39 +172,37 @@ export class LLMOrchestrator {
         const maxContinuations = 3;
         const errors: string[] = [];
 
-        const sortedSequence = [...modelSequence].sort((a, b) => {
-            const priority: Record<string, number> = { groq: 1, google: 2, local: 3 };
-            return priority[a.provider] - priority[b.provider];
-        });
-
         while (continuations <= maxContinuations) {
             let successThisRound = false;
+            const estimatedInputTokens = this.estimateTokens(currentMessages);
 
-            const allAvailableBlacklisted = sortedSequence.every(m => RateLimitTracker.isBlacklisted(m.provider, m.model));
-            
-            if (allAvailableBlacklisted) {
-                console.warn("[LLMOrchestrator] All models in sequence are currently blacklisted.");
-                throw new Error(PROFESSIONAL_ERROR);
+            // Filter out blacklisted models first
+            let activeSequence = modelSequence.filter(config => !rateLimitTracker.isBlacklisted(config.model));
+
+            // If all models are blacklisted, clear and try all as a last resort
+            if (activeSequence.length === 0) {
+                console.log("[LLMOrchestrator] All models blacklisted. Clearing exceptions for emergency fallback.");
+                rateLimitTracker.clearBlacklist();
+                activeSequence = [...modelSequence];
             }
 
-            for (const config of sortedSequence) {
-                if (RateLimitTracker.isBlacklisted(config.provider, config.model)) {
+            for (const config of activeSequence) {
+                if (config.tpmLimit && estimatedInputTokens > config.tpmLimit) {
                     continue;
                 }
 
                 try {
-                    console.log(`[LLMOrchestrator] Attempting with ${config.provider}: ${config.model} (Continuation: ${continuations})`);
+                    console.log(`🚀 [LLMOrchestrator] Strategy: ${config.provider} (${config.model})`);
 
                     const result = await this.executeModelCall(config, { ...params, messages: currentMessages });
                     accumulatedContent += result.content;
 
                     if (result.finish_reason === 'length' && continuations < maxContinuations) {
-                        console.log(`[LLMOrchestrator] ${config.model} truncated. Continuing...`);
                         currentMessages.push({ role: 'assistant', content: result.content });
                         currentMessages.push({ role: 'user', content: '[The previous response was truncated. Please continue exactly from where you left off.]' });
                         continuations++;
                         successThisRound = true;
-                        break; // Try again from the top of the model sequence for the continuation
+                        break;
                     } else {
                         return {
                             response: {
@@ -178,27 +213,18 @@ export class LLMOrchestrator {
                         };
                     }
                 } catch (error: any) {
-                    const errorMsg = `${config.provider}(${config.model}): ${error.message}`;
-                    errors.push(errorMsg);
-                    console.error(`[LLMOrchestrator] ${config.model} failed. Trying next...`, error.message);
-                    
-                    // Mark global rate limit for 429/404 errors or specific quota messages
-                    const isQuotaError = 
-                        error.message?.toLowerCase().includes('quota') ||
-                        error.message?.toLowerCase().includes('rate limit') ||
-                        error.message?.includes('429');
-                        
-                    const isModelError = 
-                        error.message?.includes('not found') ||
-                        error.message?.includes('404');
+                    // LAYER 7: SELF-HEALING FALLBACK
+                    const errorMessage = error.message || 'Unknown error';
+                    SecurityManager.logSelfHealing(config.provider, config.model, errorMessage);
 
-                    if (isQuotaError || isModelError || error.status === 429) {
-                        console.warn(`[LLMOrchestrator] Quota or specific error detected for ${config.model}. Marking blacklist.`);
-                        RateLimitTracker.markRateLimited(config.provider, config.model, error);
-                    }
-                    
-                    // Small delay between fallback attempts to avoid burst errors
-                    await new Promise(res => setTimeout(res, 500));
+                    const isRateLimit = error.message.includes('429') || error.message.includes('rate_limit');
+                    // 🛡️ Expert Logic: Blacklist for ALL errors to prevent repeated hangs, 
+                    // but use a shorter 60s cooldown for non-rate-limit errors.
+                    const duration = isRateLimit ? (config.provider === 'groq' ? 300000 : 60000) : 30000;
+                    rateLimitTracker.blacklistModel(config.model, duration);
+
+                    errors.push(`${config.provider}(${config.model}): ${error.message}`);
+                    console.error(`[LLMOrchestrator] ${config.model} failed.`, error.message);
                     continue;
                 }
             }
@@ -206,55 +232,71 @@ export class LLMOrchestrator {
             if (!successThisRound) break;
         }
 
-        throw new Error(PROFESSIONAL_ERROR);
+        throw new Error(`[LLMOrchestrator] All models failed.\nDetails:\n- ${errors.join('\n- ')}`);
     }
 
-    /**
-     * Internal helper to execute a single model call.
-     */
     private async executeModelCall(config: ModelConfig, params: any): Promise<{ content: string; finish_reason: string }> {
         if (config.provider === 'google') {
-            if (!this.googleAI) {
-                throw new Error("Google API not configured (Check your API keys)");
-            }
             const model = this.googleAI.getGenerativeModel({ model: config.model });
-            const prompt = params.messages.map((m: any) => `${m.role}: ${m.content}`).join('\n');
-            const result = await model.generateContent(prompt);
-            
+            const contents = params.messages.map((m: any) => ({
+                role: m.role === 'assistant' ? 'model' : 'user',
+                parts: [{ text: m.content }]
+            }));
+
+            const result = await model.generateContent({ contents });
             const response = result.response;
             const content = response.text();
-            
-            // Map Google finish reasons to standard ones
             const googleReason = response.candidates?.[0]?.finishReason;
-            const finish_reason = googleReason === 'MAX_TOKENS' ? 'length' : 'stop';
+            const finish_reason = this.normalizeFinishReason(googleReason, 'google');
 
             return { content, finish_reason };
         } else if (config.provider === 'groq') {
             const response = await this.groq.chat.completions.create({
                 ...params,
                 model: config.model,
-                tool_choice: "auto", // Fixes "Tool call but tool choice none" bug
             });
 
             return {
                 content: response.choices[0].message.content || "",
-                finish_reason: response.choices[0].finish_reason || "stop"
+                finish_reason: this.normalizeFinishReason(response.choices[0].finish_reason, 'groq')
             };
         } else if (config.provider === 'local') {
             const isAvailable = await LocalLLMService.isAvailable();
             if (!isAvailable) throw new Error("Local model service (Ollama) is not running.");
-            
+
             const prompt = params.messages.map((m: any) => `${m.role}: ${m.content}`).join('\n');
             const content = await LocalLLMService.generate(prompt, config.model);
 
             return { content, finish_reason: 'stop' };
+        } else if (config.provider === 'openrouter') {
+            const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+                method: "POST",
+                headers: {
+                    "Authorization": `Bearer ${this.openrouterKey}`,
+                    "Content-Type": "application/json",
+                    "HTTP-Referer": "https://ai-tutor.example.com",
+                    "X-Title": "AI Tutor Mastery"
+                },
+                body: JSON.stringify({
+                    model: config.model,
+                    messages: params.messages,
+                })
+            });
+
+            if (!response.ok) {
+                const err = await response.json();
+                throw new Error(err.error?.message || "OpenRouter failed");
+            }
+
+            const data = await response.json();
+            return {
+                content: data.choices[0].message.content || "",
+                finish_reason: this.normalizeFinishReason(data.choices[0].finish_reason, 'openrouter')
+            };
         }
         throw new Error(`Unknown provider: ${config.provider}`);
     }
 
-    /**
-     * Streaming support with fallback and auto-continuation
-     */
     async streamCompletionWithFallback(params: any, modelSequence = DEFAULT_MODELS): Promise<{ stream: AsyncGenerator<any, void, unknown>; modelUsed: string; providerUsed: string }> {
         const orchestrator = this;
         let currentModelUsed = modelSequence[0].model;
@@ -266,53 +308,52 @@ export class LLMOrchestrator {
             const maxContinuations = 3;
             let fullAccumulatedText = "";
 
-            const sortedSequence = [...modelSequence].sort((a, b) => {
-                const priority: Record<string, number> = { groq: 1, google: 2, local: 3 };
-                return priority[a.provider] - priority[b.provider];
-            });
-
             while (continuations <= maxContinuations) {
                 const errors: string[] = [];
                 let successThisRound = false;
                 let lastFinishReason = "stop";
                 let roundText = "";
+                const estimatedInputTokens = orchestrator.estimateTokens(currentMessages);
 
-                // Check if all models are blacklisted
-                const allAvailableBlacklisted = sortedSequence.every(m => RateLimitTracker.isBlacklisted(m.provider, m.model));
-                if (allAvailableBlacklisted) {
-                    throw new Error(PROFESSIONAL_ERROR);
+                // Filter out blacklisted models
+                let activeSequence = modelSequence.filter(config => !rateLimitTracker.isBlacklisted(config.model));
+                if (activeSequence.length === 0) {
+                    rateLimitTracker.clearBlacklist();
+                    activeSequence = [...modelSequence];
                 }
 
-                for (const config of sortedSequence) {
-                    if (RateLimitTracker.isBlacklisted(config.provider, config.model)) {
-                        continue;
-                    }
+                for (const config of activeSequence) {
+                    if (config.tpmLimit && estimatedInputTokens > config.tpmLimit) continue;
 
                     try {
                         currentModelUsed = config.model;
                         currentProviderUsed = config.provider;
 
-                        console.log(`[LLMOrchestrator] Streaming attempt with ${config.provider}: ${config.model}`);
-
                         if (config.provider === 'google') {
-                            if (!orchestrator.googleAI) {
-                                throw new Error("Google API not configured (Check your API keys)");
-                            }
                             const model = orchestrator.googleAI.getGenerativeModel({ model: config.model });
-                            const prompt = currentMessages.map((m: any) => `${m.role}: ${m.content}`).join('\n');
-                            const result = await model.generateContentStream(prompt);
-                            
+                            const contents = currentMessages.map((m: any) => ({
+                                role: m.role === 'assistant' ? 'model' : 'user',
+                                parts: [{ text: m.content }]
+                            }));
+
+                            const result = await model.generateContentStream({ contents });
+
                             for await (const chunk of result.stream) {
-                                const text = chunk.text();
-                                if (text) {
-                                    roundText += text;
-                                    yield { choices: [{ delta: { content: text } }] };
+                                // 🛡️ Safe extraction: Google may return empty text in some chunks (e.g. safety blocks)
+                                try {
+                                    const text = chunk.text();
+                                    if (text) {
+                                        roundText += text;
+                                        yield { choices: [{ delta: { content: text } }] };
+                                    }
+                                } catch (e) {
+                                    console.warn("[LLMOrchestrator] Non-text chunk received from Google:", e);
                                 }
                             }
 
                             const finalResponse = await result.response;
                             const googleReason = finalResponse.candidates?.[0]?.finishReason;
-                            lastFinishReason = googleReason === 'MAX_TOKENS' ? 'length' : 'stop';
+                            lastFinishReason = orchestrator.normalizeFinishReason(googleReason, 'google');
                             successThisRound = true;
                             break;
                         } else if (config.provider === 'groq') {
@@ -321,21 +362,24 @@ export class LLMOrchestrator {
                                 messages: currentMessages,
                                 model: config.model,
                                 stream: true,
-                                tool_choice: "auto", // Ensure tool choice for streaming as well
                             });
 
                             for await (const chunk of (response as any)) {
                                 const delta = chunk.choices[0]?.delta?.content || "";
-                                roundText += delta;
-                                lastFinishReason = chunk.choices[0]?.finish_reason || lastFinishReason;
-                                yield chunk;
+                                if (delta) {
+                                    roundText += delta;
+                                    yield chunk;
+                                }
+                                if (chunk.choices[0]?.finish_reason) {
+                                    lastFinishReason = orchestrator.normalizeFinishReason(chunk.choices[0].finish_reason, 'groq');
+                                }
                             }
                             successThisRound = true;
                             break;
                         } else if (config.provider === 'local') {
                             const isAvailable = await LocalLLMService.isAvailable();
                             if (!isAvailable) throw new Error("Local model service (Ollama) is not running.");
-                            
+
                             const prompt = currentMessages.map((m: any) => `${m.role}: ${m.content}`).join('\n');
                             const responseText = await LocalLLMService.generate(prompt, config.model);
                             roundText = responseText;
@@ -343,42 +387,90 @@ export class LLMOrchestrator {
                             lastFinishReason = 'stop';
                             successThisRound = true;
                             break;
+                        } else if (config.provider === 'openrouter') {
+                            const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+                                method: "POST",
+                                headers: {
+                                    "Authorization": `Bearer ${orchestrator.openrouterKey}`,
+                                    "Content-Type": "application/json",
+                                    "HTTP-Referer": "https://ai-tutor.example.com",
+                                    "X-Title": "AI Tutor Mastery"
+                                },
+                                body: JSON.stringify({
+                                    model: config.model,
+                                    messages: currentMessages,
+                                    stream: true
+                                })
+                            });
+
+                            if (!response.ok) {
+                                const err = await response.json();
+                                throw new Error(err.error?.message || "OpenRouter stream failed");
+                            }
+
+                            const reader = response.body?.getReader();
+                            if (!reader) throw new Error("No reader available for OpenRouter stream");
+
+                            const decoder = new TextDecoder();
+                            let partBuffer = "";
+
+                            while (true) {
+                                const { done, value } = await reader.read();
+                                if (done) break;
+
+                                partBuffer += decoder.decode(value, { stream: true });
+                                const lines = partBuffer.split("\n");
+                                partBuffer = lines.pop() || "";
+
+                                for (const line of lines) {
+                                    const cleanedLine = line.replace(/^data: /, "").trim();
+                                    if (!cleanedLine || cleanedLine === "[DONE]") continue;
+
+                                    try {
+                                        const json = JSON.parse(cleanedLine);
+                                        const delta = json.choices[0]?.delta?.content || "";
+                                        const reason = json.choices[0]?.finish_reason;
+
+                                        if (delta) {
+                                            roundText += delta;
+                                            yield json;
+                                        }
+                                        if (reason) {
+                                            lastFinishReason = orchestrator.normalizeFinishReason(reason, 'openrouter');
+                                        }
+                                    } catch (e) {
+                                        // 🛡️ Error resilience: Log but don't crash on malformed stream chunks
+                                        console.error("[LLMOrchestrator] Failed to parse OpenRouter stream chunk:", cleanedLine);
+                                    }
+                                }
+                            }
+                            successThisRound = true;
+                            break;
                         }
                     } catch (error: any) {
+                        // LAYER 7: SELF-HEALING FALLBACK
+                        const errorMessage = error.message || 'Unknown error';
+                        SecurityManager.logSelfHealing(config.provider, config.model, errorMessage);
+
+                        const isRateLimit = error.message.includes('429') || error.message.includes('rate_limit');
+                        if (isRateLimit) {
+                            rateLimitTracker.blacklistModel(config.model, config.provider === 'groq' ? 300000 : 60000);
+                        }
+
                         errors.push(`${config.model}: ${error.message}`);
                         console.error(`[LLMOrchestrator] Stream error with ${config.model}:`, error.message);
-                        
-                        const isQuotaError = 
-                            error.message?.toLowerCase().includes('quota') ||
-                            error.message?.toLowerCase().includes('rate limit') ||
-                            error.message?.includes('429');
-                            
-                        const isModelError = 
-                            error.message?.includes('not found') ||
-                            error.message?.includes('404');
-
-                        if (isQuotaError || isModelError || error.status === 429) {
-                            console.warn(`[LLMOrchestrator] Stream: Quota or specific error detected for ${config.model}. Marking blacklist.`);
-                            RateLimitTracker.markRateLimited(config.provider, config.model, error);
-                        }
-                        
-                        // Small delay between fallback attempts
-                        await new Promise(res => setTimeout(res, 500));
                         continue;
                     }
                 }
 
                 if (!successThisRound) {
-                    throw new Error(PROFESSIONAL_ERROR);
+                    throw new Error(`[LLMOrchestrator] All stream attempts failed.\nDetails:\n- ${errors.join('\n- ')}`);
                 }
 
                 fullAccumulatedText += roundText;
 
                 if (lastFinishReason === 'length' && continuations < maxContinuations) {
-                    console.log(`[LLMOrchestrator] Stream truncated. Continuing...`);
-                    // Inject continuation signal to the UI (optional, but good for UX)
                     yield { choices: [{ delta: { content: "\n\n[Continuance: Content exceeds length limit, switching model to complete...] \n\n" } }] };
-                    
                     currentMessages.push({ role: 'assistant', content: roundText });
                     currentMessages.push({ role: 'user', content: '[The previous response was truncated. Please continue exactly from where you left off.]' });
                     continuations++;
@@ -393,3 +485,4 @@ export class LLMOrchestrator {
 }
 
 export const llmOrchestrator = new LLMOrchestrator();
+

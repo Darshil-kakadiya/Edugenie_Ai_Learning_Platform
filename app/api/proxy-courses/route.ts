@@ -4,7 +4,6 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     const { topic } = body;
-    const { fetchWithRetry } = await import('@/lib/fetch-retry');
 
     if (!topic) {
       return NextResponse.json(
@@ -18,15 +17,12 @@ export async function POST(request: NextRequest) {
     
     console.log(`[Proxy] Forwarding course search for "${topic}" to ${backendUrl}/api/courses`);
 
-    const response = await fetchWithRetry(`${backendUrl}/api/courses`, {
+    const response = await fetch(`${backendUrl}/api/courses`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ topic }),
-    }, {
-      retries: 2,
-      backoff: 1000
     });
 
     if (!response.ok) {
