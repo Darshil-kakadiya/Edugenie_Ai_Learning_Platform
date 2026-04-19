@@ -52,17 +52,28 @@ const rateLimitTracker = RateLimitTracker.getInstance();
 // ✅ PRODUCTION-GRADE: 100% FREE + SAFE MODELS (NO BILLING REQUIRED)
 
 export const DEFAULT_MODELS: ModelConfig[] = [
+    // 🔥 TOP PRIORITY (2026 BEST FREE)
+    { model: 'openrouter/free', description: 'Auto-Free Router (B)', maxTokens: 128000, provider: 'openrouter' },
+    { model: 'qwen/qwen3.6-plus:free', description: 'Qwen 3.6 Plus (Top Free)', maxTokens: 1000000, provider: 'openrouter' },
+    { model: 'stepfun/step-3.5-flash:free', description: 'Step 3.5 Flash', maxTokens: 256000, provider: 'openrouter' },
+
     // 🔥 PRIMARY (Instant Speed + High Quality)
     { model: 'llama-3.1-8b-instant', description: 'Groq Fast 8B', maxTokens: 128000, provider: 'groq' },
     { model: 'llama-3.3-70b-versatile', description: 'Groq 70B Elite', maxTokens: 128000, provider: 'groq' },
 
     // 🔥 AUTOMATIC RESILIENCE (OR Forever Free)
-    { model: 'openrouter/auto', description: 'Auto-Free Router (A)', maxTokens: 128000, provider: 'openrouter' },
-    { model: 'openrouter/free', description: 'Auto-Free Router (B)', maxTokens: 128000, provider: 'openrouter' },
+    //{ model: 'openrouter/auto', description: 'Auto-Free Router (A)', maxTokens: 128000, provider: 'openrouter' },
+
+    // 🔥 NEW OPENROUTER FREE (2026 BEST)
+    { model: 'z-ai/glm-4.5-air:free', description: 'GLM 4.5 Air', maxTokens: 131000, provider: 'openrouter' },
+    { model: 'arcee-ai/trinity-large-preview:free', description: 'Trinity Large', maxTokens: 131000, provider: 'openrouter' },
+
+    // 🔥 CODING SPECIALIST
+    { model: 'qwen/qwen3-coder-480b-a35b:free', description: 'Qwen Coder 480B', maxTokens: 262000, provider: 'openrouter' },
 
     // 🔥 HIGH INTELLIGENCE (Large context free)
-    { model: 'openai/gpt-oss-120b', description: 'MoE 120B (OpenAI)', maxTokens: 128000, provider: 'groq' },
-    { model: 'openai/gpt-oss-20b', description: 'Stable 20B (OpenAI)', maxTokens: 128000, provider: 'groq' },
+    { model: 'openai/gpt-oss-120b', description: 'MoE 120B (OpenAI)', maxTokens: 128000, provider: 'openrouter' },
+    { model: 'openai/gpt-oss-20b', description: 'Stable 20B (OpenAI)', maxTokens: 128000, provider: 'openrouter' },
     { model: 'nvidia/nemotron-3-super-120b-a12b:free', description: 'Nemotron 120B Free', maxTokens: 262000, provider: 'openrouter' },
     { model: 'gemini-2.5-flash', description: 'Google Flash', maxTokens: 1000000, provider: 'google' },
 
@@ -91,13 +102,18 @@ export const VISION_MODELS: ModelConfig[] = [
 
 
 export const FAST_MODELS: ModelConfig[] = [
+    // 🔥 NEW FAST FREE MODELS
+    { model: 'stepfun/step-3.5-flash:free', description: 'Ultra Fast Step', maxTokens: 256000, provider: 'openrouter' },
+    { model: 'z-ai/glm-4.5-air:free', description: 'Fast GLM Air', maxTokens: 131000, provider: 'openrouter' },
+
     // 🔥 ULTRA-FAST (Groq Flagships)
     { model: 'llama-3.1-8b-instant', description: 'Ultra Fast Groq 8B', maxTokens: 128000, provider: 'groq' },
     { model: 'openai/gpt-oss-safeguard-20b', description: 'Groq Guard (OSS)', maxTokens: 128000, provider: 'groq' },
     { model: 'llama-guard-3-8b', description: 'Groq Guard (Instant)', maxTokens: 128000, provider: 'groq' },
 
     // 🔥 QUALITY FAST (OR Free + Verified Nano)
-    { model: 'openrouter/auto', description: 'Auto-Fast (Free)', maxTokens: 128000, provider: 'openrouter' },
+    //{ model: 'openrouter/auto', description: 'Auto-Fast (Free)', maxTokens: 128000, provider: 'openrouter' },
+    { model: 'openrouter/free', description: 'Auto-Free Backup (B)', maxTokens: 128000, provider: 'openrouter' },
     { model: 'nvidia/nemotron-nano-9b-v2:free', description: 'Nemotron Nano Fast', maxTokens: 128000, provider: 'openrouter' },
     { model: 'arcee-ai/trinity-mini:free', description: 'Trinity Mini Fast', maxTokens: 128000, provider: 'openrouter' },
     { model: 'gemini-2.5-flash', description: 'Google Fast', maxTokens: 1000000, provider: 'google' },
@@ -111,11 +127,14 @@ export const FAST_MODELS: ModelConfig[] = [
 
 
 export const REASONING_MODELS: ModelConfig[] = [
+    // 🔥 NEW REASONING FREE MODELS
+    { model: 'qwen/qwen3.6-plus:free', description: 'Qwen 3.6 Reasoning', maxTokens: 1000000, provider: 'openrouter' },
+    { model: 'nvidia/nemotron-3-super-120b-a12b:free', description: 'Nemotron Reasoning+', maxTokens: 262000, provider: 'openrouter' },
+
     // 🔥 BEST-IN-CLASS (Verified 2026 Free Intelligence)
     { model: 'meta-llama/llama-4-scout-17b-16e-instruct', description: 'Llama 4 Scout (NEW)', maxTokens: 128000, provider: 'groq' },
     { model: 'gemini-1.5-pro-latest', description: 'Gemini 1.5 Pro', maxTokens: 2000000, provider: 'google' },
-    { model: 'openai/gpt-oss-120b', description: 'MoE 120B (Best Logic)', maxTokens: 128000, provider: 'groq' },
-    { model: 'nvidia/nemotron-3-super-120b-a12b:free', description: 'Nemotron 120B Elite', maxTokens: 128000, provider: 'openrouter' },
+    { model: 'openai/gpt-oss-120b', description: 'MoE 120B (Best Logic)', maxTokens: 128000, provider: 'openrouter' },
     { model: 'llama-3.3-70b-versatile', description: 'Groq 70B Reasoning', maxTokens: 128000, provider: 'groq' },
     // 🔥 GOOGLE fallback
     { model: 'gemini-2.5-pro', description: 'Deep reasoning', maxTokens: 2000000, provider: 'google' },
@@ -124,7 +143,7 @@ export const REASONING_MODELS: ModelConfig[] = [
     { model: 'llama-3.1-8b-instant', description: 'Fast fallback', maxTokens: 128000, provider: 'groq' },
 
     // 🔥 AUTO-ROUTING (OR Forever Free)
-    { model: 'openrouter/auto', description: 'Auto-Free Router (Backup)', maxTokens: 128000, provider: 'openrouter' },
+    //{ model: 'openrouter/auto', description: 'Auto-Free Router (Backup)', maxTokens: 128000, provider: 'openrouter' },
     { model: 'openrouter/free', description: 'Auto-Free Backup (B)', maxTokens: 128000, provider: 'openrouter' },
 
     // 🔥 OFFLINE
